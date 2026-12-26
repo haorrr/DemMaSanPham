@@ -226,3 +226,68 @@ export function parseCell(rawValue, context = {}) {
 
   return { products, errors }
 }
+
+// ─── Mã dạng "aicake-A02-TIM-2XL" (cột "Mã sản phẩm") ────────────────────────
+
+const PRODUCT_CODE_PREFIX = 'AICAKE-'
+
+// Màu trong mã aicake viết không dấu → đổi về có dấu để gộp chung với mã kiểu cũ.
+// Có màu mới thì thêm vào đây. Từ không có trong bảng sẽ được giữ nguyên.
+const CODE_COLOR_MAP = {
+  'NAU':   'NÂU',
+  'TIM':   'TÍM',
+  'DO':    'ĐỎ',
+  'DEN':   'ĐEN',
+  'HONG':  'HỒNG',
+  'VANG':  'VÀNG',
+  'TRANG': 'TRẮNG',
+  'XAM':   'XÁM',
+  'DUONG': 'DƯƠNG',
+  'REU':   'RÊU',
+  'NHAT':  'NHẠT',
+  'DAM':   'ĐẬM',
+}
+
+/**
+ * True if the cell holds a new-style code, e.g. "aicake-A02-TIM-2XL".
+ */
+export function isProductCode(value) {
+  return normalize(value).startsWith(PRODUCT_CODE_PREFIX)
+}
+
+/**
+ * Parse "aicake-MA-MAU-SIZE" into the same { ma, mau, size } shape as parseCell().
+ * "aicake-A02-TIM-2XL" → A02 / TÍM / 2XL. Multi-word colors: "aicake-A02-XANH-REU-L".
+ *
+ * @param {string} rawCode
+ * @param {number} quantity - value of the "Số lượng" column for this row
+ * @param {object} context - { fileName, sheetName, rowIndex }
+ * @returns {{ products: Array<{ma,mau,size,quantity}>, errors: Array<object> }}
+ */
+export function parseProductCode(rawCode, quantity = 1, context = {}) {
+  const fail = (reason) => ({
+    products: [],
+    errors: [{ ...context, rawValue: rawCode, segment: rawCode, reason }],
+  })
+
+  const body = normalize(rawCode).slice(PRODUCT_CODE_PREFIX.length)
+  const parts = body.split('-').map(s => s.trim())
+
+  if (parts.length < 3 || parts.some(s => !/^[\p{L}\p{M}\d ]+$/u.test(s))) {
+    return fail('Mã aicake không đúng dạng aicake-MÃ-MÀU-SIZE')
+  }
+
+  const ma = parts[0]
+  const size = parts[parts.length - 1]
+  if (!isMa(ma)) return fail('Không xác định được MÃ')
+  if (!isSize(size)) return fail('Không xác định được SIZE')
+
+  const mau = parts
+    .slice(1, -1)
+    .join(' ')
+    .split(' ')
+    .map(word => CODE_COLOR_MAP[word] ?? word)
+    .join(' ')
+
+  return { products: [{ ma, mau, size, quantity }], errors: [] }
+}
