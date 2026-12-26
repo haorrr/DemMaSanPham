@@ -6,7 +6,7 @@ import ResultTable from './components/ResultTable.jsx'
 import ErrorTable from './components/ErrorTable.jsx'
 import Calculator from './components/Calculator.jsx'
 import { readExcelFiles } from './utils/excelReader.js'
-import { parseCell } from './utils/productParser.js'
+import { parseCell, parseProductCode } from './utils/productParser.js'
 
 const DEFAULT_FILTERS = {
   search: '',
@@ -89,13 +89,15 @@ export default function App() {
 
       // Parse each row
       for (const row of rows) {
-        const { products, errors: rowErrors } = parseCell(row.rawValue, {
+        const context = {
           fileName: row.fileName,
           sheetName: row.sheetName,
           rowIndex: row.rowIndex,
-        })
+        }
+        const { products, errors: rowErrors } = row.isCode
+          ? parseProductCode(row.rawValue, row.quantity, context)
+          : parseCell(row.rawValue, context)
 
-        totalProductsParsed += products.length
         parseErrors.push(...rowErrors)
 
         for (const p of products) {
@@ -104,10 +106,13 @@ export default function App() {
           const mau = p.mau.trim()
           const size = p.size.trim()
           const key = `${ma}|${mau}|${size}`
+          // Mã aicake: cộng theo cột "Số lượng". Tên sản phẩm: mỗi mã tính 1 như cũ.
+          const quantity = p.quantity ?? 1
+          totalProductsParsed += quantity
           if (countMap.has(key)) {
-            countMap.get(key).count++
+            countMap.get(key).count += quantity
           } else {
-            countMap.set(key, { ma, mau, size, count: 1, key })
+            countMap.set(key, { ma, mau, size, count: quantity, key })
           }
         }
       }
