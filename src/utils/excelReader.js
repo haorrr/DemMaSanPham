@@ -2,10 +2,12 @@
  * excelReader.js
  * Reads Excel files in the browser using SheetJS.
  * Finds the "SAN PHAM" column across all sheets and returns raw rows.
+ * If a row has an "aicake-..." code in the "MA SAN PHAM" column, that code is used
+ * instead of the product name.
  */
 
 import * as XLSX from 'xlsx'
-import { normalize } from './productParser.js'
+import { normalize, isProductCode } from './productParser.js'
 
 // Accepted column header variants — stored uppercase + NFC so they match normalize() output
 const RAW_COLUMN_VARIANTS = [
@@ -28,6 +30,9 @@ function isProductColumn(headerValue) {
   return COLUMN_VARIANTS.has(norm)
 }
 
+const CODE_COLUMN = 'MÃ SẢN PHẨM'.normalize('NFC')
+const QUANTITY_COLUMN = 'SỐ LƯỢNG'.normalize('NFC')
+
 /**
  * Read a browser File object as an ArrayBuffer.
  */
@@ -41,23 +46,45 @@ function readFileAsArrayBuffer(file) {
 }
 
 /**
- * Find the column index of "SAN PHAM" in a sheet.
+ * Find the "SAN PHAM", "MA SAN PHAM" and "SO LUONG" columns in a sheet (-1 = not present).
  * Scans the first 10 rows in case there are metadata rows above headers.
  */
-function findProductColumnIndex(sheet) {
+function findColumns(sheet) {
   const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1')
 
   for (let r = range.s.r; r <= Math.min(range.s.r + 9, range.e.r); r++) {
+    let nameCol = -1
+    let codeCol = -1
+    let quantityCol = -1
+
     for (let c = range.s.c; c <= range.e.c; c++) {
-      const cellAddr = XLSX.utils.encode_cell({ r, c })
-      const cell = sheet[cellAddr]
-      if (cell && isProductColumn(cell.v)) {
-        return { colIndex: c, headerRow: r }
-      }
+      const value = cellValue(sheet, r, c)
+      if (value == null) continue
+      const header = normalize(value)
+      if (nameCol < 0 && isProductColumn(value)) nameCol = c
+      else if (codeCol < 0 && header === CODE_COLUMN) codeCol = c
+      else if (quantityCol < 0 && header === QUANTITY_COLUMN) quantityCol = c
+    }
+
+    if (nameCol >= 0 || codeCol >= 0) {
+      return { nameCol, codeCol, quantityCol, headerRow: r }
     }
   }
 
   return null
+}
+
+function cellValue(sheet, r, c) {
+  if (c < 0) return null
+  return sheet[XLSX.utils.encode_cell({ r, c })]?.v ?? null
+}
+
+/**
+ * Quantity of a row; missing or invalid values count as 1.
+ */
+function toQuantity(value) {
+  const n = Number(value)
+  return Number.isInteger(n) && n > 0 ? n : 1
 }
 
 /**
@@ -85,25 +112,37 @@ export async function readExcelFile(file) {
     const sheet = workbook.Sheets[sheetName]
     if (!sheet || !sheet['!ref']) continue
 
-    const found = findProductColumnIndex(sheet)
+    const found = findColumns(sheet)
     if (!found) continue
 
-    sheetsWithColumn++
-    const { colIndex, headerRow } = found
+    const { nameCol, codeCol, quantityCol, headerRow } = found
+    let sheetUsable = nameCol >= 0
     const range = XLSX.utils.decode_range(sheet['!ref'])
 
     for (let r = headerRow + 1; r <= range.e.r; r++) {
-      const cellAddr = XLSX.utils.encode_cell({ r, c: colIndex })
-      const cell = sheet[cellAddr]
-      if (!cell || cell.v == null || String(cell.v).trim() === '') continue
+      const base = { fileName: file.name, sheetName, rowIndex: r + 1 }
 
-      rows.push({
-        fileName: file.name,
-        sheetName,
-        rowIndex: r + 1,
-        rawValue: String(cell.v),
-      })
+      // Có mã aicake → dùng mã này, bỏ qua tên sản phẩm
+      const code = cellValue(sheet, r, codeCol)
+      if (code != null && isProductCode(code)) {
+        sheetUsable = true
+        rows.push({
+          ...base,
+          rawValue: String(code),
+          isCode: true,
+          quantity: toQuantity(cellValue(sheet, r, quantityCol)),
+        })
+        continue
+      }
+
+      // Không có mã aicake → đếm theo tên sản phẩm như cũ
+      const name = cellValue(sheet, r, nameCol)
+      if (name == null || String(name).trim() === '') continue
+
+      rows.push({ ...base, rawValue: String(name), isCode: false })
     }
+
+    if (sheetUsable) sheetsWithColumn++
   }
 
   if (sheetsWithColumn === 0) {
